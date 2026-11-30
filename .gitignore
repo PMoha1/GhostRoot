@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+*$py.class
+*.tmp
+*.log
+*.xml
+!examples/*.xml
+keybox*.xml
+.env
+.venv
+env/
+venv/
