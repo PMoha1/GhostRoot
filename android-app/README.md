@@ -9,7 +9,10 @@ Native **Flutter + Kotlin SU Engine** companion app for **GhostRoot** (`PMoha1/G
 - **Auto-Provisioner:** Installs missing stealth modules (`Zygisk Assistant`, `TrickyStoreOSS`, `PlayIntegrityFork`, `ReZygisk`) directly on-device via `magisk --install-module`, `ksud module install`, or `apd module install`.
 - **Diagnostics:** On-device Keybox X.509 + Google CRL check, PIF `panther_beta` (`daifuku`) / `bluejay_beta` (`canary`) apply, and live `/proc/<pid>` leak scan.
 
-## Build
+## Install Prebuilt APK
+Download `GhostRoot-v2.1.0.apk` (or latest) directly from [GitHub Releases](https://github.com/PMoha1/GhostRoot/releases/latest) and install on any rooted Android device (Magisk, KernelSU, or APatch).
+
+## Build from Source
 ```bash
 flutter pub get
 flutter test

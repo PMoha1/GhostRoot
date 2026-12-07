@@ -173,7 +173,6 @@ class _AppCard extends StatelessWidget {
                     label: s.t('تبديل صلاحية الروت لتطبيق ${app.label}', 'Toggle root access for ${app.label}'),
                     child: Switch(
                       value: app.hasRootExposure,
-                      activeColor: GhostColors.cyan,
                       onChanged: onToggle,
                     ),
                   ),

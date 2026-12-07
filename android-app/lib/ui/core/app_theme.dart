@@ -82,6 +82,11 @@ class GhostTheme {
           borderSide: const BorderSide(color: GhostColors.emerald, width: 1.5),
         ),
       ),
+      switchTheme: SwitchThemeData(
+        thumbColor: WidgetStateProperty.resolveWith(
+          (states) => states.contains(WidgetState.selected) ? GhostColors.cyan : GhostColors.textMuted,
+        ),
+      ),
     );
   }
 }
