@@ -41,7 +41,10 @@ Activate this skill when the user requests any of:
 6. **Non-Destructive Guardrails (CRITICAL):**
    - **NEVER** run `pm clear com.google.android.gms` or remove the user's Google accounts without explicit permission.
    - **NEVER** run `pm clear com.whatsapp` automatically—validate WhatsApp stealth first and coordinate OTP cutover with the user (and warn against virtual/VoIP numbers such as `+1 229` that trigger Meta server-side `ERROR_BLOCKED`).
-   - Always preserve the hidden Magisk Manager stub app (never add it to DenyList).
+   - Always preserve the hidden Magisk Manager stub app (never add it to DenyList) and exempt `com.pmoha1.ghostroot_app` when installed.
+7. **On-Device Companion APK & Root Engine Matrix:**
+   - The repository includes the standalone **GhostRoot Android App** (`android-app/`, downloadable via GitHub Releases) that shares `/data/adb/ghostroot/allowlist.txt` and `/data/adb/service.d/ghostroot_guard.sh` with the CLI skill.
+   - Module flashing works across Magisk (`magisk --install-module`), KernelSU (`ksud module install`), and APatch (`apd module install`); on KernelSU, note to the user that kernel-level SU allowlist toggles are controlled inside `KernelSU Manager` rather than a `ksud` CLI command.
 
 ## Standard Execution Workflow
 

@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#080D12"/>
+      <stop offset="100%" stop-color="#111C28"/>
+    </linearGradient>
+    <linearGradient id="shieldStroke" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#10B981"/>
+      <stop offset="100%" stop-color="#06B6D4"/>
+    </linearGradient>
+    <linearGradient id="shieldFill" x1="50%" y1="0%" x2="50%" y2="100%">
+      <stop offset="0%" stop-color="#142330"/>
+      <stop offset="100%" stop-color="#0A121A"/>
+    </linearGradient>
+    <linearGradient id="ghostFill" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ECFDF5"/>
+      <stop offset="100%" stop-color="#86EFAC"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Rounded Obsidian Background -->
+  <rect x="0" y="0" width="512" height="512" rx="112" fill="url(#bgGrad)"/>
+
+  <!-- Radar Security Ring -->
+  <circle cx="256" cy="256" r="208" fill="none" stroke="#1E2D3D" stroke-width="3" stroke-dasharray="16 12"/>
+
+  <!-- Outer Stealth Shield -->
+  <path d="M256 62 L408 118 V248 C408 348 342 414 256 452 C170 414 104 348 104 248 V118 Z"
+        fill="url(#shieldFill)" stroke="url(#shieldStroke)" stroke-width="14" stroke-linejoin="round"/>
+
+  <!-- Inner Tactical Shield Border -->
+  <path d="M256 88 L384 134 V246 C384 330 328 388 256 422 C184 388 128 330 128 246 V134 Z"
+        fill="none" stroke="#10B981" stroke-opacity="0.25" stroke-width="3"/>
+
+  <!-- Minimal Sleek Phantom Cloak (no mouth-like circle!) -->
+  <path d="M256 128
+           C204 128 176 164 176 218
+           V290
+           L204 270 L230 292 L256 268 L282 292 L308 270 L336 290
+           V218
+           C336 164 308 128 256 128 Z"
+        fill="url(#ghostFill)"/>
+
+  <!-- Sharp Cyber Stealth Visor Eyes -->
+  <path d="M206 196 L242 212 L212 222 Z" fill="#080D12"/>
+  <path d="M306 196 L270 212 L300 222 Z" fill="#080D12"/>
+
+  <!-- Engraved Root (#) Crest + Circuit Traces Below Cloak -->
+  <path d="M174 340 H218 M294 340 H338" stroke="#1E3A4C" stroke-width="4" stroke-linecap="round"/>
+  <circle cx="174" cy="340" r="4" fill="#10B981"/>
+  <circle cx="338" cy="340" r="4" fill="#06B6D4"/>
+  <path d="M249 320 L242 360 M269 320 L262 360 M234 332 H278 M231 348 H275"
+        stroke="url(#shieldStroke)" stroke-width="7.5" stroke-linecap="round"/>
+</svg>
