@@ -11,7 +11,7 @@ description: >-
 
 # GhostRoot — Zero-Trust Android Root Stealth & Selective Access
 
-Autonomous ADB + Root runbook and CLI (`ghostroot`) for isolating root from the entire Android userland and Google Play stack (**Default-Deny**) while granting Superuser access strictly on demand to explicitly allowlisted apps (e.g., `com.termux` only).
+Autonomous ADB + Root runbook, CLI (`ghostroot`), and companion Flutter Android app (`android-app/`, `com.pmoha1.ghostroot_app`) for isolating root from the entire Android userland and Google Play stack (**Default-Deny**) across Magisk, KernelSU, and APatch while granting Superuser access strictly on demand to explicitly allowlisted apps (e.g., `com.termux` only) via the shared `/data/adb/ghostroot/allowlist.txt` policy.
 
 ## When to Trigger
 

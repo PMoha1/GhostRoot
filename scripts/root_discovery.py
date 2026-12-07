@@ -45,6 +45,7 @@ KNOWN_ROOT_UTILITIES: dict[str, str] = {
     "com.smartpack.kernelmanager": "SmartPack Kernel Manager",
     "com.oasisfeng.greenify": "Greenify (optional root boost)",
     "com.p0ison.kernelsu": "KernelSU utility",
+    "com.pmoha1.ghostroot_app": "GhostRoot Zero-Trust Controller",
 }
 
 STRICT_PROTECTED_HINTS: set[str] = {
@@ -230,7 +231,7 @@ HAVE_TS=""
 [ -f "$TARGET" ] && HAVE_TS=$(cat "$TARGET")
 
 for pkg in $(pm list packages -3 2>/dev/null | sed 's/^package://'); do
-    if is_allowed "$pkg"; then
+    if [ "$pkg" = "com.pmoha1.ghostroot_app" ] || is_allowed "$pkg"; then
         continue
     fi
     case "$HAVE_DL" in

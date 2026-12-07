@@ -5,7 +5,10 @@ __pycache__/
 *.log
 *.xml
 !examples/*.xml
+!android-app/**/*.xml
 keybox*.xml
+*.apk
+*.aab
 .env
 .venv
 env/

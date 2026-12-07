@@ -417,9 +417,10 @@ def cmd_audit(adb: AdbClient, args: argparse.Namespace) -> int:
         if pol.get("policy") == 2
     ]
 
-    allow_set = set(DEFAULT_ALLOWLIST)
+    allow_set = load_allowlist(adb, fallback_to_default=True)
     if hidden_magisk:
         allow_set.add(hidden_magisk)
+    allow_set.add("com.pmoha1.ghostroot_app")
     unhidden_user_apps = [p for p in user_pkgs if p not in allow_set and p not in magisk["denylist_packages"]]
 
     leaks = check_process_leaks(adb, ["com.whatsapp", "com.android.vending", "com.google.android.gms.unstable", "com.ahd.jaib", "sohailmobily.s2d.com"])
@@ -513,6 +514,8 @@ def sync_isolation(
     hidden_magisk = detect_hidden_magisk_pkg(adb)
     if hidden_magisk:
         effective_allow.add(hidden_magisk)
+    if "com.pmoha1.ghostroot_app" in get_third_party_packages(adb):
+        effective_allow.add("com.pmoha1.ghostroot_app")
 
     sens = set(DEFAULT_SENSITIVE_HINTS)
     if sensitive:

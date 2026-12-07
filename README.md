@@ -111,6 +111,25 @@ flowchart TD
 
 ---
 
+## 📱 تطبيق GhostRoot للأندرويد (`android-app/`)
+
+بالإضافة إلى أداة سطر الأوامر ومهارة الوكيل عبر ADB، يضم المستودع تطبيق أندرويد مستقل (**Flutter + Native Kotlin SU Engine**) يعمل مباشرة على الهاتف بدون حاسوب:
+
+- **توافق شامل مع محركات الروت:** يكتشف تلقائياً بيئة **Magisk** و**KernelSU** و**APatch** ويتكامل معها.
+- **عزل بنقرة واحدة + مزامنة كاملة مع المهارة:** يقرأ ويكتب في نفس ملف السياسة المشترك (`/data/adb/ghostroot/allowlist.txt`) وحارس الإقلاع (`/data/adb/service.d/ghostroot_guard.sh`).
+- **اكتشاف ذكي لتطبيقات الروت (APK Scanner):** يحلل `AndroidManifest.xml` و`classes.dex` محلياً عبر Kotlin لعرض التطبيقات المرشحة للروت، وفتح الصلاحية أو إغلاقها لكل تطبيق بمفتاح واحد.
+- **مثبّت تلقائي للوحدات (Module Auto-Provisioner):** يفحص وجود `Zygisk Assistant` و`TrickyStoreOSS` و`PlayIntegrityFork` و`ReZygisk` ويقوم بتنزيل وتثبيت أي وحدة ناقصة مباشرة عبر `magisk --install-module` / `ksud` / `apd`.
+- **حماية فورية عند تثبيت التطبيقات الجديدة:** مستقبل `PACKAGE_ADDED` يعزل أي تطبيق جديد غير موجود في قائمة السماح فور التثبيت وينبه المستخدم إذا كان التطبيق يطلب `ACCESS_SUPERUSER`.
+
+### بناء التطبيق من المصدر:
+```bash
+cd android-app
+flutter pub get
+flutter build apk --release
+```
+
+---
+
 ## 📂 هيكل المستودع (Repository Structure)
 
 ```text
@@ -127,8 +146,9 @@ GhostRoot/
 │   ├── ghostroot.py            # منسق ADB وسياسة Zero-Trust وعزل العمليات
 │   ├── pif_keybox_lib.py       # محرك تدقيق X.509 / Google CRL وجلب بصمات PIF
 │   └── root_discovery.py       # مصنف تطبيقات الروت عبر Manifest/DEX وحارس الإقلاع
-└── tests/
-    └── test_ghostroot.py       # اختبارات الوحدة للتحقق من الفلاتر والقواعد الأمنية
+├── tests/
+│   └── test_ghostroot.py       # اختبارات الوحدة للتحقق من الفلاتر والقواعد الأمنية
+└── android-app/                # تطبيق Flutter + Kotlin المستقل لإدارة الروت مباشرة من الهاتف
 ```
 
 ---
