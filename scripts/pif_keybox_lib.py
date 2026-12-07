@@ -21,6 +21,8 @@ FLASH_BUILDS_URL = "https://content-flashstation-pa.googleapis.com/v1/builds"
 SECURITY_BULLETIN_URL = "https://source.android.com/docs/security/bulletin/pixel"
 CANARY_MINER_RAW = "https://raw.githubusercontent.com/Vagelis1608/get_the_canary_miner/main/devices"
 CANARY_MINER_CDN = "https://cdn.jsdelivr.net/gh/Vagelis1608/get_the_canary_miner@main/devices"
+BETA_MINER_RAW = "https://raw.githubusercontent.com/Vagelis1608/get_the_canary_miner/main/betas"
+BETA_MINER_CDN = "https://cdn.jsdelivr.net/gh/Vagelis1608/get_the_canary_miner@main/betas"
 
 
 def clean_pem(pem_text: str) -> str:
@@ -359,17 +361,17 @@ def audit_pif_props(pif_text: str, device_sdk: int | None = None) -> dict[str, A
     init_sdk: int | None = int(init_sdk_raw) if init_sdk_raw.isdigit() else None
     if init_sdk is None:
         warnings.append("DEVICE_INITIAL_SDK_INT is missing or non-numeric")
-    elif init_sdk > 32:
+    elif init_sdk > 33:
         issues.append(
-            f"DEVICE_INITIAL_SDK_INT={init_sdk} (>32) frequently drops MEETS_STRONG_INTEGRITY "
-            "with RKP/modern attestation; prefer Pixel 6a (bluejay_beta, DEVICE_INITIAL_SDK_INT=32)"
+            f"DEVICE_INITIAL_SDK_INT={init_sdk} (>33) frequently drops MEETS_STRONG_INTEGRITY "
+            "with RKP/modern attestation; prefer Pixel 7 (panther_beta daifuku, INIT_SDK=33) or Pixel 6a (bluejay_beta, INIT_SDK=32)"
         )
 
-    modern_non_a12 = {"comet", "tokay", "caiman", "komodo", "mustang", "blazer", "rango", "frankel", "tegu", "shiba", "husky", "akita", "panther", "cheetah", "lynx", "felix", "tangorpro"}
-    if fp_device in modern_non_a12:
+    modern_non_a13 = {"comet", "tokay", "caiman", "komodo", "mustang", "blazer", "rango", "frankel", "tegu", "shiba", "husky", "akita", "stallion", "cubs", "grizzly", "kodiak", "yogi"}
+    if fp_device in modern_non_a13:
         issues.append(
-            f"Fingerprint device '{fp_device}' ({model or 'unknown'}) shipped on Android 13+; "
-            "Google often rejects DEVICE/STRONG on spoofed Pixel 7-10 fingerprints. Recommend bluejay_beta (Pixel 6a)."
+            f"Fingerprint device '{fp_device}' ({model or 'unknown'}) shipped on Android 14+; "
+            "Google often rejects DEVICE/STRONG on spoofed Pixel 8-11 fingerprints. Recommend panther_beta (Pixel 7) or bluejay_beta."
         )
 
     if kv.get("spoofProvider", "false").lower() in ("true", "1"):
@@ -395,25 +397,35 @@ def audit_pif_props(pif_text: str, device_sdk: int | None = None) -> dict[str, A
     }
 
 
-def fetch_pixel_canary_pif(device: str = "bluejay") -> dict[str, str]:
-    """Fetch a live Pixel Canary identity (canary_miner first, then Google Flashstation)."""
+def fetch_pixel_canary_pif(device: str = "panther", track: str = "auto") -> dict[str, str]:
+    """Fetch a live Pixel Beta/Canary identity (daifuku first, then Canary, then Flashstation)."""
     device = device.replace("_beta", "").strip().lower()
+    if device == "auto":
+        device = "panther"
     product = f"{device}_beta"
 
-    for base in (CANARY_MINER_RAW, CANARY_MINER_CDN):
+    candidate_urls: list[str] = []
+    if track in ("auto", "daifuku"):
+        candidate_urls.extend([f"{BETA_MINER_RAW}/daifuku/{device}.pif.prop", f"{BETA_MINER_CDN}/daifuku/{device}.pif.prop"])
+    if track in ("auto", "canary"):
+        candidate_urls.extend([f"{CANARY_MINER_RAW}/{device}.pif.prop", f"{CANARY_MINER_CDN}/{device}.pif.prop"])
+    if track in ("auto", "cinnamonbun"):
+        candidate_urls.extend([f"{BETA_MINER_RAW}/cinnamonbun/{device}.pif.prop", f"{BETA_MINER_CDN}/cinnamonbun/{device}.pif.prop"])
+
+    for url in candidate_urls:
         try:
-            raw_prop = http_get_text(f"{base}/{device}.pif.prop", timeout=12)
+            raw_prop = http_get_text(url, timeout=12)
             kv = parse_kv_file(raw_prop)
             if kv.get("FINGERPRINT"):
                 return {
                     "MANUFACTURER": kv.get("MANUFACTURER", "Google"),
-                    "MODEL": kv.get("MODEL", PIXEL_MODELS.get(device, "Pixel 6a")),
+                    "MODEL": kv.get("MODEL", PIXEL_MODELS.get(device, "Pixel 7")),
                     "BRAND": kv.get("BRAND", "google"),
                     "PRODUCT": kv.get("PRODUCT", product),
                     "DEVICE": kv.get("DEVICE", device),
                     "FINGERPRINT": kv["FINGERPRINT"],
                     "SECURITY_PATCH": kv.get("SECURITY_PATCH", datetime.now(timezone.utc).strftime("%Y-%m-05")),
-                    "DEVICE_INITIAL_SDK_INT": kv.get("DEVICE_INITIAL_SDK_INT", str(FIRST_API_LEVELS.get(device, 32))),
+                    "DEVICE_INITIAL_SDK_INT": kv.get("DEVICE_INITIAL_SDK_INT", str(FIRST_API_LEVELS.get(device, 33))),
                     "spoofBuild": "true",
                     "spoofProps": "true",
                     "spoofProvider": "false",

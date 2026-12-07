@@ -27,8 +27,14 @@ from pif_keybox_lib import (  # noqa: E402
     format_pif_prop,
     validate_keybox_xml,
 )
+from root_discovery import (  # noqa: E402
+    render_guard_script,
+    scan_installed_root_capabilities,
+)
 
 PKG_RE = re.compile(r"^[A-Za-z0-9._:]+$")
+ALLOWLIST_PATH = "/data/adb/ghostroot/allowlist.txt"
+GUARD_PATH = "/data/adb/service.d/ghostroot_guard.sh"
 
 DEFAULT_ALLOWLIST = [
     "com.termux",
@@ -473,29 +479,50 @@ def cmd_audit(adb: AdbClient, args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_stealth_all(adb: AdbClient, args: argparse.Namespace) -> int:
-    """Apply Default-Deny root stealth across all apps while keeping only explicit allowlist apps visible."""
-    allow = set(DEFAULT_ALLOWLIST)
-    if args.allow:
-        allow.update(validate_identifier(p.strip()) for p in args.allow.split(",") if p.strip())
-    if args.only:
-        allow = {validate_identifier(p.strip()) for p in args.only.split(",") if p.strip()}
+def load_allowlist(adb: AdbClient, fallback_to_default: bool = True) -> set[str]:
+    """Read persistent allowlist from /data/adb/ghostroot/allowlist.txt."""
+    raw = adb.read_root_file(ALLOWLIST_PATH)
+    if raw is not None:
+        pkgs = {
+            validate_identifier(line.strip())
+            for line in raw.splitlines()
+            if line.strip() and not line.strip().startswith("#")
+        }
+        return pkgs or ({"com.termux"} if fallback_to_default else set())
+    return set(DEFAULT_ALLOWLIST) if fallback_to_default else {"com.termux"}
 
+
+def save_allowlist(adb: AdbClient, allow: set[str]) -> None:
+    """Persist allowlist sorted cleanly to /data/adb/ghostroot/allowlist.txt."""
+    lines = ["# GhostRoot persistent allowlist (apps allowed to see & use root)"] + sorted(
+        validate_identifier(p) for p in allow if p
+    )
+    adb.write_root_file(ALLOWLIST_PATH, "\n".join(lines) + "\n")
+
+
+def sync_isolation(
+    adb: AdbClient,
+    allow: set[str],
+    sensitive: set[str] | None = None,
+    enforce_denylist: bool = False,
+    prune_su_policies: bool = False,
+    sync_su: bool = False,
+) -> dict[str, Any]:
+    """Enforce Default-Deny root stealth across all non-allowlisted apps and Play stack."""
+    effective_allow = set(allow)
     hidden_magisk = detect_hidden_magisk_pkg(adb)
     if hidden_magisk:
-        allow.add(hidden_magisk)
+        effective_allow.add(hidden_magisk)
 
-    sensitive = set(DEFAULT_SENSITIVE_HINTS)
-    if args.sensitive:
-        sensitive.update(validate_identifier(p.strip()) for p in args.sensitive.split(",") if p.strip())
+    sens = set(DEFAULT_SENSITIVE_HINTS)
+    if sensitive:
+        sens.update(sensitive)
 
-    # Disable Enforce DenyList unless explicitly requested, so Zygisk Assistant + PIF operate cleanly together
-    if not args.enforce_denylist:
+    if not enforce_denylist:
         adb.su_ok("magisk --denylist disable >/dev/null 2>&1 || magisk --sqlite \"REPLACE INTO settings (key,value) VALUES ('denylist',0);\"")
 
     user_pkgs = get_third_party_packages(adb)
     installed_set = set(user_pkgs)
-
     existing_dl = set(l.strip() for l in adb.su("magisk --denylist ls 2>/dev/null").splitlines() if "|" in l)
     dl_cmds: list[str] = []
 
@@ -505,25 +532,33 @@ def cmd_stealth_all(adb: AdbClient, args: argparse.Namespace) -> int:
 
     hidden_count = 0
     for pkg in user_pkgs:
-        if pkg in allow:
+        if pkg in effective_allow:
             continue
         hidden_count += 1
         if f"{pkg}|{pkg}" not in existing_dl:
             dl_cmds.append(f"magisk --denylist add {shlex.quote(pkg)} {shlex.quote(pkg)} 2>/dev/null || true")
 
-    for allowed_pkg in sorted(allow):
+    for allowed_pkg in sorted(effective_allow):
         validate_identifier(allowed_pkg)
         dl_cmds.append(f"magisk --denylist rm {shlex.quote(allowed_pkg)} 2>/dev/null || true")
 
-    # Apply in batched shell script to stay fast over ADB
     if dl_cmds:
         adb.su("\n".join(dl_cmds))
 
-    # Optionally revoke unexpected SU policies outside allowlist + shell uid 2000
-    if args.prune_su_policies:
+    pkg_uids = get_all_package_uids(adb)
+    if sync_su:
+        for pkg in sorted(effective_allow):
+            uid = pkg_uids.get(pkg)
+            if uid is not None:
+                adb.su_ok(
+                    f"magisk --sqlite \"INSERT OR REPLACE INTO policies (uid, policy, until, logging, notification) "
+                    f"VALUES ({uid}, 2, 0, 1, 1);\""
+                )
+
+    if prune_su_policies:
         allowed_uids = {2000, 0}
-        for pkg in allow:
-            uid = get_package_uid(adb, pkg)
+        for pkg in effective_allow:
+            uid = pkg_uids.get(pkg)
             if uid is not None:
                 allowed_uids.add(uid)
         magisk = get_magisk_state(adb)
@@ -531,92 +566,213 @@ def cmd_stealth_all(adb: AdbClient, args: argparse.Namespace) -> int:
             if pol["uid"] not in allowed_uids:
                 adb.su_ok(f"magisk --sqlite \"DELETE FROM policies WHERE uid={pol['uid']};\"")
 
-    # Build TrickyStore target.txt cleanly (backup once)
     existing_target = adb.read_root_file("/data/adb/tricky_store/target.txt") or ""
     if existing_target and adb.su_ok("[ -f /data/adb/tricky_store/target.txt.ghostroot.bak ]")[0] != 0:
         adb.write_root_file("/data/adb/tricky_store/target.txt.ghostroot.bak", existing_target)
 
-    forced = set(DEFAULT_FORCED_TARGETS) | sensitive
     lines: list[str] = []
     seen: set[str] = set()
     for pkg in DEFAULT_FORCED_TARGETS:
-        if pkg not in allow and (pkg.startswith(("com.android.", "com.google.android.")) or pkg in installed_set):
+        if pkg not in effective_allow and (pkg.startswith(("com.android.", "com.google.android.")) or pkg in installed_set):
             lines.append(f"{pkg}!")
             seen.add(pkg)
-    for pkg in sorted(sensitive):
-        if pkg not in allow and pkg not in seen and pkg in installed_set:
+    for pkg in sorted(sens):
+        if pkg not in effective_allow and pkg not in seen and pkg in installed_set:
             lines.append(f"{pkg}!")
             seen.add(pkg)
     for pkg in user_pkgs:
-        if pkg in allow or pkg in seen:
+        if pkg in effective_allow or pkg in seen:
             continue
         lines.append(pkg)
         seen.add(pkg)
 
     adb.write_root_file("/data/adb/tricky_store/target.txt", "\n".join(lines) + "\n")
 
-    # Ensure /data/adb/boot_hash matches live vbmeta digest
     vbmeta = adb.su("getprop ro.boot.vbmeta.digest 2>/dev/null").strip()
     if re.fullmatch(r"[0-9a-fA-F]{64}", vbmeta):
         adb.write_root_file("/data/adb/boot_hash", vbmeta.lower() + "\n")
 
+    return {
+        "allowlist": sorted(effective_allow),
+        "hidden_count": hidden_count,
+        "target_count": len(lines),
+    }
+
+
+def cmd_stealth_all(adb: AdbClient, args: argparse.Namespace) -> int:
+    """Apply Default-Deny root stealth across all apps while keeping only explicit allowlist apps visible."""
+    if args.only:
+        allow = {validate_identifier(p.strip()) for p in args.only.split(",") if p.strip()}
+    else:
+        allow = load_allowlist(adb, fallback_to_default=True)
+        if args.allow:
+            allow.update(validate_identifier(p.strip()) for p in args.allow.split(",") if p.strip())
+
+    save_allowlist(adb, allow)
+    sensitive = {validate_identifier(p.strip()) for p in args.sensitive.split(",") if p.strip()} if args.sensitive else set()
+    res = sync_isolation(
+        adb,
+        allow=allow,
+        sensitive=sensitive,
+        enforce_denylist=args.enforce_denylist,
+        prune_su_policies=args.prune_su_policies,
+        sync_su=getattr(args, "sync_su", False),
+    )
+
     print(f"[+] Default-Deny Stealth Active (denylist=0 / Zygisk Assistant mode)")
-    print(f"    Allowlist (root visible): {', '.join(sorted(allow))}")
-    print(f"    Isolated user apps: {hidden_count} (+ Play Services / Store processes)")
-    print(f"    TrickyStore targets written: {len(lines)}")
+    print(f"    Allowlist (root visible, saved to {ALLOWLIST_PATH}): {', '.join(res['allowlist'])}")
+    print(f"    Isolated user apps: {res['hidden_count']} (+ Play Services / Store processes)")
+    print(f"    TrickyStore targets written: {res['target_count']}")
     return 0
 
 
 def cmd_grant(adb: AdbClient, args: argparse.Namespace) -> int:
-    """Expose root on demand to ONE specific package without exposing root to other apps."""
-    pkg = validate_identifier(args.package)
-    uid = get_package_uid(adb, pkg)
-    if uid is None:
-        raise RuntimeError(f"Package {pkg} is not installed (no UID found)")
+    """Add package(s) to persistent allowlist alongside Termux with full root access while keeping all other apps isolated."""
+    pkgs = [validate_identifier(p) for p in args.packages]
+    pkg_uids = get_all_package_uids(adb)
+    allow = load_allowlist(adb, fallback_to_default=False)
+    allow.add("com.termux")
+    for pkg in pkgs:
+        if pkg not in pkg_uids:
+            uid_fallback = get_package_uid(adb, pkg)
+            if uid_fallback is None:
+                raise RuntimeError(f"Package {pkg} is not installed (no UID found)")
+            pkg_uids[pkg] = uid_fallback
+        allow.add(pkg)
 
-    adb.su_ok(f"magisk --denylist rm {shlex.quote(pkg)} 2>/dev/null || true")
-    if not args.keep_tricky:
-        raw = adb.read_root_file("/data/adb/tricky_store/target.txt") or ""
-        kept = [
-            line for line in raw.splitlines()
-            if line.strip() and line.strip().rstrip("!?") != pkg
-        ]
-        adb.write_root_file("/data/adb/tricky_store/target.txt", ("\n".join(kept) + "\n") if kept else "")
+    save_allowlist(adb, allow)
 
-    if args.auto_su:
-        adb.su_ok(
-            f"magisk --sqlite \"INSERT OR REPLACE INTO policies (uid, policy, until, logging, notification) "
-            f"VALUES ({uid}, 2, 0, 1, 1);\"",
-            )
-        su_msg = f"policy=2 (ALLOW) written for uid={uid}"
+    full_su = not getattr(args, "prompt_only", False)
+    if args.cmd == "grant" and not getattr(args, "auto_su", True) and getattr(args, "prompt_only", False):
+        full_su = False
+
+    if getattr(args, "sync", True):
+        sync_isolation(adb, allow=allow, sync_su=False)
     else:
-        su_msg = f"uid={uid} left at Magisk prompt/existing policy (pass --auto-su to pre-authorize)"
+        for pkg in pkgs:
+            adb.su_ok(f"magisk --denylist rm {shlex.quote(pkg)} 2>/dev/null || true")
+            if not getattr(args, "keep_tricky", False):
+                raw = adb.read_root_file("/data/adb/tricky_store/target.txt") or ""
+                kept = [l for l in raw.splitlines() if l.strip() and l.strip().rstrip("!?") != pkg]
+                adb.write_root_file("/data/adb/tricky_store/target.txt", ("\n".join(kept) + "\n") if kept else "")
 
-    if args.restart:
-        adb.su_ok(f"am force-stop {shlex.quote(pkg)}")
+    for pkg in pkgs:
+        uid = pkg_uids[pkg]
+        if full_su:
+            adb.su_ok(
+                f"magisk --sqlite \"INSERT OR REPLACE INTO policies (uid, policy, until, logging, notification) "
+                f"VALUES ({uid}, 2, 0, 1, 1);\""
+            )
+            su_msg = f"policy=2 (FULL ROOT) written for uid={uid}"
+        else:
+            su_msg = f"uid={uid} set to Magisk prompt mode (--prompt-only)"
+        if getattr(args, "restart", True):
+            adb.su_ok(f"am force-stop {shlex.quote(pkg)}")
+        print(f"[+] Allowed {pkg} alongside com.termux | {su_msg}")
 
-    print(f"[+] Granted root visibility to {pkg} | {su_msg}")
+    print(f"[+] Active Allowlist: {', '.join(sorted(allow))} (all other apps strictly isolated)")
     return 0
 
 
 def cmd_isolate(adb: AdbClient, args: argparse.Namespace) -> int:
-    """Re-hide root from a package and isolate it via DenyList + TrickyStore."""
-    pkg = validate_identifier(args.package)
-    adb.su_ok(f"magisk --denylist add {shlex.quote(pkg)} {shlex.quote(pkg)} 2>/dev/null || true")
+    """Re-hide root from package(s), remove from allowlist, and revoke SU policy if requested."""
+    pkgs = [validate_identifier(p) for p in args.packages]
+    allow = load_allowlist(adb, fallback_to_default=False)
+    for pkg in pkgs:
+        allow.discard(pkg)
+    save_allowlist(adb, allow)
 
+    pkg_uids = get_all_package_uids(adb)
     raw = adb.read_root_file("/data/adb/tricky_store/target.txt") or ""
     entries = parse_target_txt(raw)
-    entries[pkg] = "!" if args.generate else entries.get(pkg, "")
+
+    revoke_su = args.cmd == "revoke" or getattr(args, "revoke_su", False)
+    for pkg in pkgs:
+        adb.su_ok(f"magisk --denylist add {shlex.quote(pkg)} {shlex.quote(pkg)} 2>/dev/null || true")
+        entries[pkg] = "!" if getattr(args, "generate", False) else entries.get(pkg, "")
+        if revoke_su:
+            uid = pkg_uids.get(pkg)
+            if uid is not None:
+                adb.su_ok(f"magisk --sqlite \"DELETE FROM policies WHERE uid={uid};\"")
+        adb.su_ok(f"am force-stop {shlex.quote(pkg)}")
+        mode_lbl = "GENERATE !" if entries[pkg] == "!" else "AUTO"
+        print(f"[+] Isolated {pkg} (DenyList + TrickyStore {mode_lbl}{' + SU revoked' if revoke_su else ''})")
+
     serialized = "\n".join(f"{p}{m}" for p, m in entries.items()) + "\n"
     adb.write_root_file("/data/adb/tricky_store/target.txt", serialized)
+    return 0
 
-    if args.revoke_su:
-        uid = get_package_uid(adb, pkg)
-        if uid is not None:
-            adb.su_ok(f"magisk --sqlite \"DELETE FROM policies WHERE uid={uid};\"")
 
-    adb.su_ok(f"am force-stop {shlex.quote(pkg)}")
-    print(f"[+] Isolated {pkg} (DenyList + TrickyStore {'GENERATE !' if entries[pkg] == '!' else 'AUTO'})")
+def cmd_allowlist(adb: AdbClient, args: argparse.Namespace) -> int:
+    """Display persistent GhostRoot allowlist and live Magisk SU policies."""
+    allow = sorted(load_allowlist(adb, fallback_to_default=True))
+    magisk = get_magisk_state(adb)
+    pkg_uids = get_all_package_uids(adb)
+    uid_to_pkg = {uid: pkg for pkg, uid in pkg_uids.items()}
+    print(f"Persistent Allowlist ({ALLOWLIST_PATH}): {', '.join(allow)}")
+    granted = [
+        f"{uid_to_pkg.get(p['uid'], 'shell' if p['uid'] == 2000 else 'uid:' + str(p['uid']))}({p['uid']})"
+        for p in magisk["policies"]
+        if p.get("policy") == 2
+    ]
+    print(f"Magisk SU policies (ALLOW=2): {', '.join(granted) or 'none'}")
+    return 0
+
+
+def cmd_discover_root(adb: AdbClient, args: argparse.Namespace) -> int:
+    """Scan installed apps to detect which genuinely require/support root vs strict stealth apps."""
+    user_pkgs = get_third_party_packages(adb)
+    allow = load_allowlist(adb, fallback_to_default=True)
+    magisk = get_magisk_state(adb)
+    pkg_uids = get_all_package_uids(adb)
+    su_uids = {p["uid"] for p in magisk["policies"] if p.get("policy") == 2}
+
+    result = scan_installed_root_capabilities(
+        adb,
+        packages=user_pkgs,
+        deep_dex=args.deep,
+        allowlist=allow,
+        su_uids=su_uids,
+        pkg_uids=pkg_uids,
+    )
+
+    if args.json:
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        return 0
+
+    print("=== GhostRoot App Root-Capability Discovery ===")
+    print(f"[Allowlisted / Root Active ({len(result['active_allowed'])})]")
+    for item in result["active_allowed"]:
+        print(f"  + {item['package']} (uid={item['uid']}, su_policy={item['su_policy_granted']}) — {item['reason']}")
+
+    print(f"\n[Detected Root-Capable Candidates ({len(result['root_candidates'])})]")
+    if not result["root_candidates"]:
+        print("  (none outside current allowlist)")
+    for cand in result["root_candidates"]:
+        print(f"  ? {cand['package']} [{cand['confidence']}] — {'; '.join(cand['reasons'])}")
+        print(f"      -> To allow with Termux: ghostroot allow {cand['package']}")
+
+    if result["shizuku_clients"]:
+        print(f"\n[Shizuku Binder Clients ({len(result['shizuku_clients'])}) — keep hidden, no direct su needed]")
+        for sc in result["shizuku_clients"]:
+            print(f"  i {sc['package']} — {sc['reason']}")
+
+    print(f"\n[Strict Stealth Isolated Apps]: {result['stealth_apps_count']} apps")
+    return 0
+
+
+def cmd_guard(adb: AdbClient, args: argparse.Namespace) -> int:
+    """Manage Magisk service.d boot guard that auto-isolates newly installed non-allowlisted apps."""
+    if args.action == "enable":
+        adb.write_root_file(GUARD_PATH, render_guard_script(), mode="0755")
+        print(f"[+] Enabled Zero-Trust Boot Guard at {GUARD_PATH}")
+        return 0
+    if args.action == "disable":
+        adb.su_ok(f"rm -f {shlex.quote(GUARD_PATH)}")
+        print(f"[+] Disabled Boot Guard (removed {GUARD_PATH})")
+        return 0
+    rc, _, _ = adb.su_ok(f"[ -x {shlex.quote(GUARD_PATH)} ]")
+    print(f"Boot Guard ({GUARD_PATH}): {'ENABLED' if rc == 0 else 'DISABLED'}")
     return 0
 
 
@@ -675,7 +831,7 @@ def cmd_pif_apply(adb: AdbClient, args: argparse.Namespace) -> int:
         audit = audit_pif_props(content)
         kv = audit["parsed"]
     else:
-        kv = fetch_pixel_canary_pif(args.device)
+        kv = fetch_pixel_canary_pif(args.device, track=args.track)
         if args.security_patch:
             kv["SECURITY_PATCH"] = args.security_patch
         content = format_pif_prop(kv)
@@ -860,22 +1016,42 @@ def build_parser() -> argparse.ArgumentParser:
     p_audit.add_argument("--no-crl", action="store_true", help="Skip online Google Attestation CRL check")
 
     p_sa = sub.add_parser("stealth-all", help="Hide root globally (Default-Deny) except explicit allowlist")
-    p_sa.add_argument("--allow", help="Comma-separated packages to KEEP exposed (added to default admin allowlist)")
+    p_sa.add_argument("--allow", help="Comma-separated packages to KEEP exposed (added to persistent allowlist)")
     p_sa.add_argument("--only", help="Comma-separated EXCLUSIVE root allowlist (e.g. com.termux)")
     p_sa.add_argument("--sensitive", help="Extra comma-separated packages to enforce TrickyStore '!' mode")
     p_sa.add_argument("--enforce-denylist", action="store_true", help="Force Magisk Enforce DenyList ON (disables Zygisk modules on GMS!)")
     p_sa.add_argument("--prune-su-policies", action="store_true", help="Delete Magisk su policies for apps not in allowlist")
+    p_sa.add_argument("--sync-su", action="store_true", help="Ensure all allowlisted apps have full SU policy=2 in magisk.db")
 
-    p_grant = sub.add_parser("grant", help="Allow a specific app to see root on demand")
-    p_grant.add_argument("package", help="Target package name (e.g. com.termux or bin.mt.plus)")
-    p_grant.add_argument("--auto-su", action="store_true", help="Pre-authorize su policy=2 in magisk.db")
-    p_grant.add_argument("--keep-tricky", action="store_true", help="Keep package in TrickyStore target.txt")
-    p_grant.add_argument("--restart", action="store_true", help="Force-stop package so change applies immediately")
+    for cmd_name, cmd_help in (
+        ("allow", "Add package(s) alongside Termux with FULL root access while keeping other apps isolated"),
+        ("grant", "Alias for allow — expose root + SU policy=2 to package(s)"),
+    ):
+        p_allow = sub.add_parser(cmd_name, help=cmd_help)
+        p_allow.add_argument("packages", nargs="+", help="Package name(s) (e.g. bin.mt.plus)")
+        p_allow.add_argument("--auto-su", action="store_true", default=True, help="Pre-authorize full su policy=2 (default)")
+        p_allow.add_argument("--prompt-only", action="store_true", help="Only expose root without setting policy=2")
+        p_allow.add_argument("--keep-tricky", action="store_true", help="Keep package in TrickyStore target.txt")
+        p_allow.add_argument("--no-sync", dest="sync", action="store_false", help="Skip full re-isolation pass of other apps")
+        p_allow.add_argument("--no-restart", dest="restart", action="store_false", help="Do not force-stop target package")
 
-    p_iso = sub.add_parser("isolate", help="Re-hide root from a package")
-    p_iso.add_argument("package", help="Package name to isolate")
-    p_iso.add_argument("--generate", action="store_true", help="Use TrickyStore '!' generate mode")
-    p_iso.add_argument("--revoke-su", action="store_true", help="Remove package UID from magisk.db su policies")
+    for cmd_name, cmd_help in (
+        ("revoke", "Remove package(s) from allowlist, revoke SU policy, and re-isolate"),
+        ("isolate", "Re-hide root from package(s) via DenyList + TrickyStore"),
+    ):
+        p_iso = sub.add_parser(cmd_name, help=cmd_help)
+        p_iso.add_argument("packages", nargs="+", help="Package name(s) to isolate")
+        p_iso.add_argument("--generate", action="store_true", help="Use TrickyStore '!' generate mode")
+        p_iso.add_argument("--revoke-su", action="store_true", help="Remove package UID from magisk.db su policies")
+
+    sub.add_parser("allowlist", help="Show persistent GhostRoot allowlist and Magisk SU policies")
+
+    p_disc = sub.add_parser("discover-root", help="Scan installed APKs to detect apps that genuinely need root")
+    p_disc.add_argument("--deep", action="store_true", help="Also scan classes*.dex for libsu/RootTools vs RootBeer")
+    p_disc.add_argument("--json", action="store_true", help="Output structured JSON")
+
+    p_guard = sub.add_parser("guard", help="Manage boot-time Magisk service.d auto-isolation guard")
+    p_guard.add_argument("action", choices=("enable", "disable", "status"), help="Guard action")
 
     p_kc = sub.add_parser("keybox-check", help="Validate keybox.xml chain, expiry, and Google CRL")
     p_kc.add_argument("file", nargs="?", help="Optional local keybox.xml path (defaults to device keybox)")
@@ -887,9 +1063,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_kp.add_argument("--no-crl", action="store_true", help="Skip Google CRL lookup")
     p_kp.add_argument("--force", action="store_true", help="Push even if CRL/expiry validation fails")
 
-    p_pif = sub.add_parser("pif-apply", help="Fetch Pixel Canary PIF (default: Pixel 6a bluejay) and sync patch levels")
-    p_pif.add_argument("--device", default="bluejay", help="Pixel codename (default: bluejay / Pixel 6a for INIT_SDK=32)")
-    p_pif.add_argument("--prop-file", help="Use local pif.prop file instead of fetching from Flashstation")
+    p_pif = sub.add_parser("pif-apply", help="Fetch clean Pixel Beta/Canary PIF (default: panther daifuku) and sync patches")
+    p_pif.add_argument("--device", default="panther", help="Pixel codename (default: panther / Pixel 7 daifuku)")
+    p_pif.add_argument("--track", choices=("auto", "daifuku", "canary", "cinnamonbun"), default="auto", help="Release track preference")
+    p_pif.add_argument("--prop-file", help="Use local pif.prop file instead of fetching online")
     p_pif.add_argument("--security-patch", help="Override YYYY-MM-DD security patch")
 
     p_ver = sub.add_parser("verify", help="Verify runtime maps/mounts cleanliness and optional Integrity/Attestation UI")
@@ -913,10 +1090,16 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_audit(adb, args)  # type: ignore[arg-type]
         if args.cmd == "stealth-all":
             return cmd_stealth_all(adb, args)  # type: ignore[arg-type]
-        if args.cmd == "grant":
+        if args.cmd in ("allow", "grant"):
             return cmd_grant(adb, args)  # type: ignore[arg-type]
-        if args.cmd == "isolate":
+        if args.cmd in ("revoke", "isolate"):
             return cmd_isolate(adb, args)  # type: ignore[arg-type]
+        if args.cmd == "allowlist":
+            return cmd_allowlist(adb, args)  # type: ignore[arg-type]
+        if args.cmd == "discover-root":
+            return cmd_discover_root(adb, args)  # type: ignore[arg-type]
+        if args.cmd == "guard":
+            return cmd_guard(adb, args)  # type: ignore[arg-type]
         if args.cmd == "keybox-check":
             return cmd_keybox_check(adb, args)
         if args.cmd == "keybox-push":
